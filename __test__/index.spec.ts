@@ -522,6 +522,7 @@ describe('TestClass', () => {
 
     result = searcher.search(query, 10, true, 'order', 0, Order.Asc)
     expect(result.hits.length).toBe(3)
+    expect(result.hits.map((hit) => hit.order)).toEqual([0, 1, 2])
 
     docAddress = result.hits[2].docAddress
     searchedDoc = index.searcher().doc(docAddress)
@@ -609,6 +610,43 @@ describe('TestClass', () => {
     docAddress = result.hits[2].docAddress
     searchedDoc = index.searcher().doc(docAddress)
     expect((searchedDoc.toDict() as TestDoc).title).toEqual(['Test title'])
+  })
+
+  it('test_order_by_search_signed_field_with_missing_value', () => {
+    const schema = new SchemaBuilder()
+      .addIntegerField('order', { fast: true })
+      .addTextField('title', { stored: true })
+      .build()
+
+    const index = new Index(schema)
+    const writer = index.writer()
+    for (const [title, order] of [
+      ['test minus five', -5],
+      ['test seven', 7],
+      ['test missing', undefined],
+      ['test zero', 0],
+    ] as const) {
+      const doc = new Document()
+      doc.addText('title', title)
+      if (order !== undefined) doc.addInteger('order', order)
+      writer.addDocument(doc)
+    }
+    writer.commit()
+    index.reload()
+
+    const searcher = index.searcher()
+    const query = index.parseQuery('test')
+    const titles = (order: Order) =>
+      searcher
+        .search(query, 10, true, 'order', 0, order)
+        .hits.map((hit) => (searcher.doc(hit.docAddress).toDict() as TestDoc).title?.[0])
+
+    expect(titles(Order.Desc)).toEqual(['test seven', 'test zero', 'test minus five', 'test missing'])
+    expect(titles(Order.Asc)).toEqual(['test minus five', 'test zero', 'test seven', 'test missing'])
+
+    const missingOrder = (order: Order) => searcher.search(query, 10, true, 'order', 0, order).hits[3].order
+    expect(missingOrder(Order.Desc)).toBe(0)
+    expect(missingOrder(Order.Asc)).toBe(0)
   })
 
   it('test_with_merges', () => {

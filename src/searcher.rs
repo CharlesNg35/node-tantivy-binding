@@ -5,12 +5,36 @@ use napi_derive::napi;
 use serde::{Deserialize, Serialize};
 use tantivy as tv;
 use tantivy::aggregation::AggregationCollector;
-use tantivy::collector::{Count, MultiCollector, TopDocs};
+use tantivy::collector::sort_key::{NaturalComparator, SortByStaticFastValue};
+use tantivy::collector::{Count, MultiCollector, SortKeyComputer, TopDocs};
 use tantivy::TantivyDocument;
 // Bring the trait into scope. This is required for the `to_named_doc` method.
 // However, node-tantivy declares its own `Document` class, so we need to avoid
 // introduce the `Document` trait into the namespace.
 use tantivy::Document as _;
+
+/// Sorts on the u64 representation of any fast field type, like tantivy 0.25's
+/// `order_by_u64_field`; tantivy 0.26 rejects fields that are not u64.
+struct LenientU64Sort(SortByStaticFastValue<u64>);
+
+impl LenientU64Sort {
+  fn for_field(field: &str) -> Self {
+    Self(SortByStaticFastValue::for_field(field))
+  }
+}
+
+impl SortKeyComputer for LenientU64Sort {
+  type SortKey = Option<u64>;
+  type Child = <SortByStaticFastValue<u64> as SortKeyComputer>::Child;
+  type Comparator = NaturalComparator;
+
+  fn segment_sort_key_computer(
+    &self,
+    segment_reader: &tv::SegmentReader,
+  ) -> tv::Result<Self::Child> {
+    self.0.segment_sort_key_computer(segment_reader)
+  }
+}
 
 /// Tantivy's Searcher class
 ///
@@ -105,9 +129,10 @@ impl Searcher {
         None
       };
 
-      let collector = TopDocs::with_limit(limit)
-        .and_offset(offset)
-        .order_by_u64_field(&order_by_field, order.into());
+      let collector = TopDocs::with_limit(limit).and_offset(offset).order_by((
+        LenientU64Sort::for_field(&order_by_field),
+        tv::Order::from(order),
+      ));
       let top_docs_handle = multicollector.add_collector(collector);
 
       let mut multifruit = self
@@ -120,7 +145,7 @@ impl Searcher {
         .iter()
         .map(|(f, d)| SearchHit {
           score: None,
-          order: Some(*f as f64),
+          order: Some(f.unwrap_or(0) as f64),
           doc_address: DocAddress::from(d),
         })
         .collect();
@@ -137,7 +162,9 @@ impl Searcher {
         None
       };
 
-      let collector = TopDocs::with_limit(limit).and_offset(offset);
+      let collector = TopDocs::with_limit(limit)
+        .and_offset(offset)
+        .order_by_score();
       let top_docs_handle = multicollector.add_collector(collector);
 
       let mut multifruit = self
